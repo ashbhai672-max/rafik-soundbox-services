@@ -1,0 +1,6 @@
+{
+  "name": "Rafik Sound Box Services",
+  "description": "6,000+ active customers with fast payment soundbox installation, merchant QR code onboarding, and local shop support in Lucknow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -27,6 +27,7 @@ import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
+  getResolvedUserEmail,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -179,9 +180,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      setErrorMsg(
-        error instanceof Error ? error.message : 'Google login mein dikkat aayi, dobara try karein.'
-      );
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-blocked') {
+        setErrorMsg(
+          'Browser ne Google login popup block kar diya hai. Chrome settings me Pop-ups allow karein aur dobara try karein.'
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg('Login popup band ho gaya. Dobara "Sign in with Google" par tap karein.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          'Ye domain Firebase Authorized Domains me add nahi hai. Kripya domain add karke retry karein.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Internet connection slow/offline hai. Network check karke dobara try karein.');
+      } else {
+        setErrorMsg(
+          error instanceof Error
+            ? `Login error (${code || 'unknown'}): ${error.message}`
+            : 'Google login mein dikkat aayi, dobara try karein.'
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -479,9 +500,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Admin Access Nahi Hai
               </h3>
               <p className="mt-2 text-sm text-slate-600">
-                Aap <strong>{user.email}</strong> se logged in hain, lekin is email ko admin
-                permission nahi mili hai. Main Admin ({BOOTSTRAP_ADMIN_EMAIL}) se is email ko allow
-                karwayein.
+                Aap{' '}
+                <strong>
+                  {getResolvedUserEmail(user) || user.displayName || 'is Google account'}
+                </strong>{' '}
+                se logged in hain, lekin is email ko admin permission nahi mili hai. Main Admin (
+                {BOOTSTRAP_ADMIN_EMAIL}) se is email ko allow karwayein.
               </p>
               <button
                 type="button"
@@ -498,7 +522,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
                 <div>
                   <span className="text-slate-500">Logged in as: </span>
-                  <span className="font-bold text-[#093357]">{user.email}</span>
+                  <span className="font-bold text-[#093357]">
+                    {getResolvedUserEmail(user) || user.displayName || user.uid}
+                  </span>
                 </div>
                 <button
                   type="button"

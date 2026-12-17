@@ -35,6 +35,7 @@ import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
+  getResolvedUserEmailAsync,
   handleFirestoreError,
   OperationType,
 } from './firebase';
@@ -293,13 +294,19 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
-      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+      if (!currentUser) {
         setIsAdmin(false);
         setAuthChecking(false);
         return;
       }
 
-      const email = currentUser.email.toLowerCase();
+      const { email, verified } = await getResolvedUserEmailAsync(currentUser);
+      if (!email || !verified) {
+        setIsAdmin(false);
+        setAuthChecking(false);
+        return;
+      }
+
       if (email === BOOTSTRAP_ADMIN_EMAIL) {
         setIsAdmin(true);
         setAuthChecking(false);

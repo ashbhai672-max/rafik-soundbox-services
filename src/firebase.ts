@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -7,8 +7,72 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'ashfarooki0@gmail.com';
+
+export function getResolvedUserEmail(user: User | null): string | null {
+  if (!user) return null;
+  if (user.email && user.email.trim()) {
+    return user.email.trim().toLowerCase();
+  }
+  const googleProfile = user.providerData?.find(
+    (provider) => provider.providerId === 'google.com' && provider.email
+  );
+  if (googleProfile?.email) {
+    return googleProfile.email.trim().toLowerCase();
+  }
+  const anyProfile = user.providerData?.find((provider) => provider.email);
+  return anyProfile?.email ? anyProfile.email.trim().toLowerCase() : null;
+}
+
+export async function getResolvedUserEmailAsync(user: User | null): Promise<{
+  email: string | null;
+  verified: boolean;
+}> {
+  if (!user) return { email: null, verified: false };
+  let email = getResolvedUserEmail(user);
+  let verified = Boolean(user.emailVerified);
+
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    const claims = tokenResult.claims as {
+      email?: unknown;
+      email_verified?: unknown;
+      firebase?: {
+        sign_in_provider?: unknown;
+        identities?: { email?: unknown };
+      };
+    };
+
+    if (!email && typeof claims.email === 'string' && claims.email.trim()) {
+      email = claims.email.trim().toLowerCase();
+    }
+
+    const identityEmails = claims.firebase?.identities?.email;
+    if (!email && Array.isArray(identityEmails) && typeof identityEmails[0] === 'string') {
+      email = identityEmails[0].trim().toLowerCase();
+    }
+
+    if (
+      claims.email_verified === true ||
+      claims.firebase?.sign_in_provider === 'google.com' ||
+      user.providerData?.some((provider) => provider.providerId === 'google.com')
+    ) {
+      verified = true;
+    }
+  } catch {
+    if (user.providerData?.some((provider) => provider.providerId === 'google.com')) {
+      verified = true;
+    }
+  }
+
+  return { email, verified };
+}
 
 export enum OperationType {
   CREATE = 'create',

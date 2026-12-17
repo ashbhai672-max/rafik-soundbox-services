@@ -41,6 +41,7 @@ import {
   OperationType,
 } from './firebase';
 import { AdminPanel } from './components/AdminPanel';
+import { WebsiteQrCard } from './components/WebsiteQrCard';
 import {
   DEFAULT_PHOTOS,
   DEFAULT_SITE_CONFIG,
@@ -1191,6 +1192,8 @@ export default function App() {
               )}
             </form>
           </div>
+
+          <WebsiteQrCard bizName={config.bizName} phoneDisplay={phoneDisplay} />
         </section>
 
         {/* FAQ Section */}

@@ -33,10 +33,11 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  BOOTSTRAP_ADMIN_EMAIL,
   db,
   getResolvedUserEmailAsync,
   handleFirestoreError,
+  isBootstrapAdminEmail,
+  isOfflineFirestoreError,
   OperationType,
 } from './firebase';
 import { AdminPanel } from './components/AdminPanel';
@@ -178,8 +179,10 @@ export default function App() {
 
   // Firebase Auth & Admin State
   const [user, setUser] = useState<User | null>(null);
+  const [resolvedEmail, setResolvedEmail] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
+  const [authErrorMsg, setAuthErrorMsg] = useState('');
   const [adminOpen, setAdminOpen] = useState(false);
 
   // Rating Form State
@@ -201,7 +204,9 @@ export default function App() {
   // FAQ State
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
-  const loadPublicSiteData = useCallback(async () => {
+  const loadPublicSiteData = useCallback(async (allowRetry = true) => {
+    let sawOfflineError = false;
+
     // 1. Load siteConfig/main
     try {
       const configSnap = await getDoc(doc(db, 'siteConfig', 'main'));
@@ -224,7 +229,11 @@ export default function App() {
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, 'siteConfig/main');
+      if (isOfflineFirestoreError(error)) {
+        sawOfflineError = true;
+      } else {
+        handleFirestoreError(error, OperationType.GET, 'siteConfig/main');
+      }
     }
 
     // 2. Load sitePhotos
@@ -249,7 +258,11 @@ export default function App() {
       });
       setPhotosMap(map);
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'sitePhotos');
+      if (isOfflineFirestoreError(error)) {
+        sawOfflineError = true;
+      } else {
+        handleFirestoreError(error, OperationType.LIST, 'sitePhotos');
+      }
     }
 
     // 3. Load published reviews
@@ -283,7 +296,17 @@ export default function App() {
       const cleanedLive: ReviewItem[] = liveItems.map(({ sortMs: _omit, ...rest }) => rest);
       setReviews([...cleanedLive, ...INITIAL_REVIEWS]);
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'reviews');
+      if (isOfflineFirestoreError(error)) {
+        sawOfflineError = true;
+      } else {
+        handleFirestoreError(error, OperationType.LIST, 'reviews');
+      }
+    }
+
+    if (sawOfflineError && allowRetry) {
+      window.setTimeout(() => {
+        void loadPublicSiteData(false);
+      }, 1500);
     }
   }, []);
 
@@ -291,41 +314,61 @@ export default function App() {
     void loadPublicSiteData();
   }, [loadPublicSiteData]);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
-      if (!currentUser) {
-        setIsAdmin(false);
-        setAuthChecking(false);
-        return;
-      }
+  const verifyUserAdmin = useCallback(async (currentUser: User | null) => {
+    setAuthErrorMsg('');
+    if (!currentUser) {
+      setResolvedEmail(null);
+      setIsAdmin(false);
+      setAuthChecking(false);
+      return;
+    }
 
-      const { email, verified } = await getResolvedUserEmailAsync(currentUser);
-      if (!email || !verified) {
-        setIsAdmin(false);
-        setAuthChecking(false);
-        return;
-      }
+    setAuthChecking(true);
+    const { email, verified } = await getResolvedUserEmailAsync(currentUser);
+    setResolvedEmail(email);
 
-      if (email === BOOTSTRAP_ADMIN_EMAIL) {
-        setIsAdmin(true);
-        setAuthChecking(false);
-        return;
-      }
+    if (!email || !verified) {
+      setIsAdmin(false);
+      setAuthErrorMsg(
+        !email
+          ? 'Google account se email nahi mil paayi. Kripya logout karke dobara login karein.'
+          : 'Google account email verified nahi hai.'
+      );
+      setAuthChecking(false);
+      return;
+    }
 
-      try {
-        const allowDoc = await getDoc(doc(db, 'adminEmails', email));
-        setIsAdmin(allowDoc.exists());
-      } catch (error) {
-        setIsAdmin(false);
+    if (isBootstrapAdminEmail(email)) {
+      setIsAdmin(true);
+      setAuthChecking(false);
+      return;
+    }
+
+    try {
+      const allowDoc = await getDoc(doc(db, 'adminEmails', email));
+      setIsAdmin(allowDoc.exists());
+    } catch (error) {
+      setIsAdmin(false);
+      if (isOfflineFirestoreError(error)) {
+        setAuthErrorMsg(
+          'Internet/Firebase connection abhi slow ya offline hai. Kripya "Dobara Check Karein" par tap karein.'
+        );
+      } else {
         handleFirestoreError(error, OperationType.GET, `adminEmails/${email}`);
-      } finally {
-        setAuthChecking(false);
       }
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      void verifyUserAdmin(currentUser);
     });
 
     return unsubscribe;
-  }, []);
+  }, [verifyUserAdmin]);
 
   const logoSrc = photosMap.logo?.imageData || DEFAULT_PHOTOS.logo;
 
@@ -1307,8 +1350,11 @@ export default function App() {
         isOpen={adminOpen}
         onClose={() => setAdminOpen(false)}
         user={user}
+        resolvedEmail={resolvedEmail}
         isAdmin={isAdmin}
         authChecking={authChecking}
+        authErrorMsg={authErrorMsg}
+        onRetryAuthCheck={() => void verifyUserAdmin(user)}
         config={config}
         photosMap={photosMap}
         reviews={reviews}

@@ -44,7 +44,7 @@ service cloud.firestore {
         && (
           ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
           || (
-            !('email' in request.auth.token)
+            !('email_verified' in request.auth.token)
             && 'firebase' in request.auth.token
             && request.auth.token.firebase.sign_in_provider == 'google.com'
           )
@@ -52,7 +52,7 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedUser() && authEmail() == 'ashfarooki0@gmail.com';
+      return isVerifiedUser() && authEmail() in ['ashfarooki0@gmail.com', 'rafik02081994@gmail.com'];
     }
 
     function isAllowlistedAdmin() {

@@ -26,6 +26,7 @@ import {
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_ADMIN_EMAILS,
   db,
   getResolvedUserEmail,
   googleProvider,
@@ -45,8 +46,11 @@ interface AdminPanelProps {
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
+  resolvedEmail?: string | null;
   isAdmin: boolean;
   authChecking: boolean;
+  authErrorMsg?: string;
+  onRetryAuthCheck?: () => void;
   config: SiteConfigData;
   photosMap: Record<string, SitePhotoItem>;
   reviews: ReviewItem[];
@@ -114,8 +118,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   isOpen,
   onClose,
   user,
+  resolvedEmail,
   isAdmin,
   authChecking,
+  authErrorMsg,
+  onRetryAuthCheck,
   config,
   photosMap,
   reviews,
@@ -497,24 +504,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ) : !isAdmin ? (
             <div className="mx-auto max-w-md py-8 text-center">
               <h3 className="font-display text-lg font-bold text-red-700">
-                Admin Access Nahi Hai
+                {authErrorMsg ? 'Login Check Poora Nahi Hua' : 'Admin Access Nahi Hai'}
               </h3>
               <p className="mt-2 text-sm text-slate-600">
-                Aap{' '}
-                <strong>
-                  {getResolvedUserEmail(user) || user.displayName || 'is Google account'}
-                </strong>{' '}
-                se logged in hain, lekin is email ko admin permission nahi mili hai. Main Admin (
-                {BOOTSTRAP_ADMIN_EMAIL}) se is email ko allow karwayein.
+                {authErrorMsg ? (
+                  authErrorMsg
+                ) : (
+                  <>
+                    Aap{' '}
+                    <strong>
+                      {resolvedEmail ||
+                        getResolvedUserEmail(user) ||
+                        user.displayName ||
+                        'is Google account'}
+                    </strong>{' '}
+                    se logged in hain, lekin is email ko admin permission nahi mili hai. Main Admin (
+                    {BOOTSTRAP_ADMIN_EMAIL}) se is email ko allow karwayein.
+                  </>
+                )}
               </p>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
-              >
-                <LogOut className="h-4 w-4" />
-                <span>Doosre Account Se Login Karein</span>
-              </button>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                {onRetryAuthCheck && (
+                  <button
+                    type="button"
+                    onClick={onRetryAuthCheck}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0f4c81] px-5 py-2 text-sm font-bold text-white hover:bg-[#093357]"
+                  >
+                    <span>Dobara Check Karein</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>Doosre Account Se Login Karein</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div>
@@ -523,7 +550,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div>
                   <span className="text-slate-500">Logged in as: </span>
                   <span className="font-bold text-[#093357]">
-                    {getResolvedUserEmail(user) || user.displayName || user.uid}
+                    {resolvedEmail || getResolvedUserEmail(user) || user.displayName || user.uid}
                   </span>
                 </div>
                 <button
@@ -1004,26 +1031,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </form>
 
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
-                      <span className="font-bold text-[#093357]">{BOOTSTRAP_ADMIN_EMAIL}</span>
-                      <span className="font-semibold text-slate-500">Primary Owner</span>
-                    </div>
-                    {adminEmails.map((rec) => (
+                    {BOOTSTRAP_ADMIN_EMAILS.map((ownerEmail) => (
                       <div
-                        key={rec.email}
-                        className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-2.5 text-xs"
+                        key={ownerEmail}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs"
                       >
-                        <span className="font-semibold text-slate-800">{rec.email}</span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleRemoveAdminEmail(rec.email)}
-                          className="font-bold text-red-600 hover:underline"
-                        >
-                          Remove
-                        </button>
+                        <span className="font-bold text-[#093357]">{ownerEmail}</span>
+                        <span className="font-semibold text-slate-500">Verified Owner</span>
                       </div>
                     ))}
+                    {adminEmails
+                      .filter(
+                        (rec) =>
+                          !(BOOTSTRAP_ADMIN_EMAILS as readonly string[]).includes(
+                            rec.email.toLowerCase()
+                          )
+                      )
+                      .map((rec) => (
+                        <div
+                          key={rec.email}
+                          className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-2.5 text-xs"
+                        >
+                          <span className="font-semibold text-slate-800">{rec.email}</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRemoveAdminEmail(rec.email)}
+                            className="font-bold text-red-600 hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
                   </div>
                 </div>
               )}

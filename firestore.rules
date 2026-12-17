@@ -1,0 +1,158 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'ashfarooki0@gmail.com';
+    }
+
+    function isAllowlistedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email));
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || isAllowlistedAdmin();
+    }
+
+    // Validation Blueprints
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll([
+          'bizName', 'tagline', 'phone', 'address', 'timing',
+          'mapUrl', 'instagramUrl', 'facebookUrl', 'emailAddress',
+          'youtubeUrl', 'activeCustomerCount', 'updatedAt', 'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'bizName', 'tagline', 'phone', 'address', 'timing',
+          'mapUrl', 'instagramUrl', 'facebookUrl', 'emailAddress',
+          'youtubeUrl', 'activeCustomerCount', 'updatedAt', 'updatedByUid'
+        ])
+        && data.bizName is string && data.bizName.size() >= 2 && data.bizName.size() <= 80
+        && data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 120
+        && data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15 && data.phone.matches('^[0-9]{10,15}$')
+        && data.address is string && data.address.size() >= 2 && data.address.size() <= 140
+        && data.timing is string && data.timing.size() >= 2 && data.timing.size() <= 100
+        && data.mapUrl is string && data.mapUrl.size() >= 8 && data.mapUrl.size() <= 300
+        && data.instagramUrl is string && data.instagramUrl.size() <= 200
+        && data.facebookUrl is string && data.facebookUrl.size() <= 200
+        && data.emailAddress is string && data.emailAddress.size() <= 120
+        && data.youtubeUrl is string && data.youtubeUrl.size() <= 200
+        && data.activeCustomerCount is string && data.activeCustomerCount.size() >= 1 && data.activeCustomerCount.size() <= 20
+        && data.updatedAt == request.time
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidSitePhoto(data, slotId) {
+      return data.keys().hasAll(['slotId', 'category', 'title', 'caption', 'imageData', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['slotId', 'category', 'title', 'caption', 'imageData', 'updatedAt', 'updatedByUid'])
+        && data.slotId is string && data.slotId == slotId
+        && data.category in ['brand', 'service', 'gallery']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.caption is string && data.caption.size() <= 160
+        && data.imageData is string && data.imageData.size() >= 5 && data.imageData.size() <= 220000
+        && data.updatedAt == request.time
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['name', 'shop', 'rating', 'comment', 'status', 'createdAt'])
+        && data.keys().hasOnly(['name', 'shop', 'rating', 'comment', 'status', 'createdAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.shop is string && data.shop.size() >= 2 && data.shop.size() <= 80
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 5 && data.comment.size() <= 300
+        && data.status == 'published'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminEmail(data, emailId) {
+      return data.keys().hasAll(['email', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['email', 'addedByUid', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120 && data.email == emailId
+        && data.addedByUid is string && data.addedByUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    // Public site config: single document 'main'
+    match /siteConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create, update: if configId == 'main'
+        && isAdmin()
+        && isValidSiteConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Website photos (logo, service1..3, gallery_1..6)
+    match /sitePhotos/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if existing().category in ['brand', 'service', 'gallery'];
+      allow create: if isValidId(slotId)
+        && isAdmin()
+        && isValidSitePhoto(incoming(), slotId);
+      allow update: if isValidId(slotId)
+        && isAdmin()
+        && isValidSitePhoto(incoming(), slotId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'imageData', 'updatedAt', 'updatedByUid']);
+      allow delete: if isValidId(slotId) && isAdmin();
+    }
+
+    // Customer ratings and reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if existing().status == 'published';
+      allow create: if isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(reviewId)
+        && isAdmin()
+        && isValidReview(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shop', 'rating', 'comment', 'status']);
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // Admin allowlist emails
+    match /adminEmails/{emailId} {
+      allow get: if isAdmin() || (isVerifiedUser() && request.auth.token.email == emailId);
+      allow list: if isAdmin() && existing().email is string;
+      allow create: if isAdmin()
+        && isValidAdminEmail(incoming(), emailId);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Startup connection test doc
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

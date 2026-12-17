@@ -3,7 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import {
   Phone,
   MessageCircle,
@@ -17,96 +29,24 @@ import {
   Headphones,
   Mail,
   ExternalLink,
+  Lock,
 } from 'lucide-react';
-
-interface ReviewItem {
-  id: string;
-  name: string;
-  shop: string;
-  rating: number;
-  comment: string;
-  dateLabel: string;
-}
-
-const BUSINESS = {
-  name: 'Rafik Sound Box Services',
-  tagline: 'Payment Soundbox & QR Onboarding · Lucknow',
-  phoneDisplay: '+91 7233896179',
-  phoneDigits: '917233896179',
-  address: 'Lucknow & Nearby Local Markets',
-  timing: 'Subah 9:00 Baje se Raat 9:00 Baje Tak',
-  logoSrc: '/assets/aistudio/logo_c65a3169.jpg',
-  mapUrl: 'https://maps.google.com/?q=Lucknow+Uttar+Pradesh',
-  social: {
-    instagram: 'https://instagram.com/',
-    facebook: 'https://facebook.com/',
-    email: 'mailto:rafiksoundbox@gmail.com',
-    youtube: 'https://youtube.com/',
-  },
-};
-
-const INITIAL_REVIEWS: ReviewItem[] = [
-  {
-    id: 'rev-1',
-    name: 'Ramesh Verma',
-    shop: 'Verma Kirana Store, Alambagh',
-    rating: 5,
-    comment:
-      '20 minute mein dukaan par aakar naya soundbox chalu kar diya. Awaaz bilkul saaf hai aur service bahut fast hai.',
-    dateLabel: 'Verified Merchant',
-  },
-  {
-    id: 'rev-2',
-    name: 'Salman Khan',
-    shop: 'A-One Medical Hall, Aminabad',
-    rating: 5,
-    comment:
-      'Mere purane soundbox mein network problem thi, Rafik ji ne same day solution kara diya. Bharosemand local support.',
-    dateLabel: 'Verified Merchant',
-  },
-  {
-    id: 'rev-3',
-    name: 'Sandeep Gupta',
-    shop: 'Gupta Sweets & Tea, Gomti Nagar',
-    rating: 5,
-    comment:
-      'QR standee aur soundbox dono ek hi din mein lag gaya. Har UPI app ka payment turant bolkar batata hai.',
-    dateLabel: 'Verified Merchant',
-  },
-];
-
-const SERVICE_CARDS = [
-  {
-    num: '01',
-    kicker: 'Voice Alert Device',
-    title: 'Payment Soundbox Installation',
-    description:
-      'Dukaan aur counter par turant tez awaaz mein payment confirmation wala soundbox setup aur live activation, taaki rush hours mein bhi payment miss na ho.',
-    image: '/src/assets/images/service_soundbox_setup_1797454516653.jpg',
-    alt: 'Payment soundbox speaker installed on Indian retail shop counter',
-    featured: true,
-  },
-  {
-    num: '02',
-    kicker: 'Instant Onboarding',
-    title: 'Merchant QR Code Setup',
-    description:
-      'Naye merchants ke liye acrylic QR standee, counter sticker, bank account linking aur instant payment verification.',
-    image: '/src/assets/images/service_qr_onboarding_1797454516138.jpg',
-    alt: 'UPI QR payment standee and smartphone on shop counter',
-    featured: false,
-  },
-  {
-    num: '03',
-    kicker: 'Local Repair & Help',
-    title: 'Local Support & Troubleshooting',
-    description:
-      'Network, SIM connectivity, speaker volume, battery backup ya bank settlement se judi kisi bhi samasya ka tez local samadhan.',
-    image: '/src/assets/images/service_local_support_1797454515699.jpg',
-    alt: 'Local payment technician assisting shop owner with soundbox setup',
-    featured: false,
-  },
-];
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
+import { AdminPanel } from './components/AdminPanel';
+import {
+  DEFAULT_PHOTOS,
+  DEFAULT_SITE_CONFIG,
+  INITIAL_REVIEWS,
+  ReviewItem,
+  SiteConfigData,
+  SitePhotoItem,
+} from './types';
 
 const SUPPORTED_PLATFORMS = [
   { name: 'Paytm Soundbox', detail: '4G / Wi-Fi Voice Alert' },
@@ -175,7 +115,7 @@ const FAQS = [
   },
   {
     q: 'Agar soundbox ki battery, speaker ya network mein dikkat aaye to kya karein?',
-    a: 'Aap +91 7233896179 par seedha call ya WhatsApp karein. Hamari local support team jald se jald troubleshooting ya replacement mein madad karti hai.',
+    a: 'Aap seedha call ya WhatsApp karein. Hamari local support team jald se jald troubleshooting ya replacement mein madad karti hai.',
   },
   {
     q: 'Kya naye dukandaar ya chhote stall wale bhi soundbox lagwa sakte hain?',
@@ -191,8 +131,23 @@ const RATING_LABELS: Record<number, string> = {
   5: '5 / 5 · Bahut Badhiya',
 };
 
+function formatDisplayPhone(rawDigits: string): string {
+  const digits = (rawDigits || '').replace(/\D/g, '');
+  if (digits.startsWith('91') && digits.length === 12) {
+    return `+91 ${digits.slice(2)}`;
+  }
+  if (digits.length === 10) {
+    return `+91 ${digits}`;
+  }
+  return `+${digits || '917233896179'}`;
+}
+
 function ServiceImage({ src, alt, title }: { src: string; alt: string; title: string }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (failed) {
     return (
@@ -215,27 +170,23 @@ function ServiceImage({ src, alt, title }: { src: string; alt: string; title: st
 }
 
 export default function App() {
+  const [config, setConfig] = useState<SiteConfigData>(DEFAULT_SITE_CONFIG);
+  const [photosMap, setPhotosMap] = useState<Record<string, SitePhotoItem>>({});
+  const [reviews, setReviews] = useState<ReviewItem[]>(INITIAL_REVIEWS);
   const [logoError, setLogoError] = useState(false);
-  const [reviews, setReviews] = useState<ReviewItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('rafik_soundbox_reviews_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {
-      // Fallback to initial verified merchant reviews
-    }
-    return INITIAL_REVIEWS;
-  });
+
+  // Firebase Auth & Admin State
+  const [user, setUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [adminOpen, setAdminOpen] = useState(false);
 
   // Rating Form State
   const [selectedRating, setSelectedRating] = useState<number>(5);
   const [revName, setRevName] = useState('');
   const [revShop, setRevShop] = useState('');
   const [revComment, setRevComment] = useState('');
+  const [revSubmitting, setRevSubmitting] = useState(false);
   const [revNotice, setRevNotice] = useState('');
   const [revError, setRevError] = useState('');
 
@@ -249,13 +200,183 @@ export default function App() {
   // FAQ State
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
-  useEffect(() => {
+  const loadPublicSiteData = useCallback(async () => {
+    // 1. Load siteConfig/main
     try {
-      localStorage.setItem('rafik_soundbox_reviews_v1', JSON.stringify(reviews));
-    } catch {
-      // Ignore storage quota errors
+      const configSnap = await getDoc(doc(db, 'siteConfig', 'main'));
+      if (configSnap.exists()) {
+        const d = configSnap.data();
+        setConfig({
+          bizName: String(d.bizName || DEFAULT_SITE_CONFIG.bizName),
+          tagline: String(d.tagline || DEFAULT_SITE_CONFIG.tagline),
+          phone: String(d.phone || DEFAULT_SITE_CONFIG.phone),
+          address: String(d.address || DEFAULT_SITE_CONFIG.address),
+          timing: String(d.timing || DEFAULT_SITE_CONFIG.timing),
+          mapUrl: String(d.mapUrl || DEFAULT_SITE_CONFIG.mapUrl),
+          instagramUrl: String(d.instagramUrl ?? DEFAULT_SITE_CONFIG.instagramUrl),
+          facebookUrl: String(d.facebookUrl ?? DEFAULT_SITE_CONFIG.facebookUrl),
+          emailAddress: String(d.emailAddress ?? DEFAULT_SITE_CONFIG.emailAddress),
+          youtubeUrl: String(d.youtubeUrl ?? DEFAULT_SITE_CONFIG.youtubeUrl),
+          activeCustomerCount: String(
+            d.activeCustomerCount || DEFAULT_SITE_CONFIG.activeCustomerCount
+          ),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, 'siteConfig/main');
     }
-  }, [reviews]);
+
+    // 2. Load sitePhotos
+    try {
+      const photosQ = query(
+        collection(db, 'sitePhotos'),
+        where('category', 'in', ['brand', 'service', 'gallery']),
+        limit(20)
+      );
+      const photosSnap = await getDocs(photosQ);
+      const map: Record<string, SitePhotoItem> = {};
+      photosSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        const slotId = String(data.slotId || docSnap.id);
+        map[slotId] = {
+          slotId,
+          category: (data.category as SitePhotoItem['category']) || 'gallery',
+          title: String(data.title || 'Shop Photo'),
+          caption: String(data.caption || ''),
+          imageData: String(data.imageData || ''),
+        };
+      });
+      setPhotosMap(map);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'sitePhotos');
+    }
+
+    // 3. Load published reviews
+    try {
+      const reviewsQ = query(
+        collection(db, 'reviews'),
+        where('status', '==', 'published'),
+        limit(30)
+      );
+      const reviewsSnap = await getDocs(reviewsQ);
+      const liveItems: (ReviewItem & { sortMs: number })[] = [];
+      reviewsSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        const ts = data.createdAt;
+        const sortMs =
+          ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
+        liveItems.push({
+          id: docSnap.id,
+          name: String(data.name || ''),
+          shop: String(data.shop || ''),
+          rating: Math.min(5, Math.max(1, Number(data.rating) || 5)),
+          comment: String(data.comment || ''),
+          status: 'published',
+          isDefault: false,
+          dateLabel: 'Live Customer Review',
+          sortMs,
+        });
+      });
+
+      liveItems.sort((a, b) => b.sortMs - a.sortMs);
+      const cleanedLive: ReviewItem[] = liveItems.map(({ sortMs: _omit, ...rest }) => rest);
+      setReviews([...cleanedLive, ...INITIAL_REVIEWS]);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'reviews');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPublicSiteData();
+  }, [loadPublicSiteData]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        setIsAdmin(false);
+        setAuthChecking(false);
+        return;
+      }
+
+      const email = currentUser.email.toLowerCase();
+      if (email === BOOTSTRAP_ADMIN_EMAIL) {
+        setIsAdmin(true);
+        setAuthChecking(false);
+        return;
+      }
+
+      try {
+        const allowDoc = await getDoc(doc(db, 'adminEmails', email));
+        setIsAdmin(allowDoc.exists());
+      } catch (error) {
+        setIsAdmin(false);
+        handleFirestoreError(error, OperationType.GET, `adminEmails/${email}`);
+      } finally {
+        setAuthChecking(false);
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  const logoSrc = photosMap.logo?.imageData || DEFAULT_PHOTOS.logo;
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [logoSrc]);
+
+  const serviceCards = useMemo(
+    () => [
+      {
+        num: '01',
+        kicker: 'Voice Alert Device',
+        title: 'Payment Soundbox Installation',
+        description:
+          'Dukaan aur counter par turant tez awaaz mein payment confirmation wala soundbox setup aur live activation, taaki rush hours mein bhi payment miss na ho.',
+        image: photosMap.service1?.imageData || DEFAULT_PHOTOS.service1,
+        alt: 'Payment soundbox speaker installed on Indian retail shop counter',
+        featured: true,
+      },
+      {
+        num: '02',
+        kicker: 'Instant Onboarding',
+        title: 'Merchant QR Code Setup',
+        description:
+          'Naye merchants ke liye acrylic QR standee, counter sticker, bank account linking aur instant payment verification.',
+        image: photosMap.service2?.imageData || DEFAULT_PHOTOS.service2,
+        alt: 'UPI QR payment standee and smartphone on shop counter',
+        featured: false,
+      },
+      {
+        num: '03',
+        kicker: 'Local Repair & Help',
+        title: 'Local Support & Troubleshooting',
+        description:
+          'Network, SIM connectivity, speaker volume, battery backup ya bank settlement se judi kisi bhi samasya ka tez local samadhan.',
+        image: photosMap.service3?.imageData || DEFAULT_PHOTOS.service3,
+        alt: 'Local payment technician assisting shop owner with soundbox setup',
+        featured: false,
+      },
+    ],
+    [photosMap]
+  );
+
+  const galleryPhotos = useMemo(
+    () =>
+      Object.values(photosMap)
+        .filter((item) => item.category === 'gallery' && item.imageData)
+        .sort((a, b) => b.slotId.localeCompare(a.slotId)),
+    [photosMap]
+  );
+
+  const phoneDigits = useMemo(() => {
+    const clean = config.phone.replace(/\D/g, '');
+    if (clean.length === 10) return `91${clean}`;
+    return clean || '917233896179';
+  }, [config.phone]);
+
+  const phoneDisplay = useMemo(() => formatDisplayPhone(phoneDigits), [phoneDigits]);
 
   const avgRating = useMemo(() => {
     if (reviews.length === 0) return '5.0';
@@ -265,40 +386,50 @@ export default function App() {
 
   const defaultWaLink = useMemo(() => {
     const msg = encodeURIComponent(
-      `Namaste ${BUSINESS.name}, mujhe Sound Box service ke baare mein jaankari chahiye.`
+      `Namaste ${config.bizName}, mujhe Sound Box service ke baare mein jaankari chahiye.`
     );
-    return `https://wa.me/${BUSINESS.phoneDigits}?text=${msg}`;
-  }, []);
+    return `https://wa.me/${phoneDigits}?text=${msg}`;
+  }, [config.bizName, phoneDigits]);
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRevError('');
     setRevNotice('');
 
-    const cleanName = revName.trim();
-    const cleanShop = revShop.trim();
-    const cleanComment = revComment.trim();
+    const cleanName = revName.trim().slice(0, 60);
+    const cleanShop = revShop.trim().slice(0, 80);
+    const cleanComment = revComment.trim().slice(0, 300);
 
     if (cleanName.length < 2 || cleanShop.length < 2 || cleanComment.length < 5) {
       setRevError('Kripya apna naam, dukaan/area aur kam se kam 5 akshar ka review likhein.');
       return;
     }
 
-    const newItem: ReviewItem = {
-      id: `rev-${Date.now()}`,
-      name: cleanName,
-      shop: cleanShop,
-      rating: selectedRating,
-      comment: cleanComment,
-      dateLabel: 'Abhi Submit Kiya Gaya',
-    };
+    setRevSubmitting(true);
+    const reviewId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    setReviews((prev) => [newItem, ...prev]);
-    setRevName('');
-    setRevShop('');
-    setRevComment('');
-    setSelectedRating(5);
-    setRevNotice('Shukriya! Aapki rating aur review upar live list mein add ho gaya hai.');
+    try {
+      await setDoc(doc(db, 'reviews', reviewId), {
+        name: cleanName,
+        shop: cleanShop,
+        rating: Math.min(5, Math.max(1, Math.round(selectedRating))),
+        comment: cleanComment,
+        status: 'published',
+        createdAt: serverTimestamp(),
+      });
+
+      setRevName('');
+      setRevShop('');
+      setRevComment('');
+      setSelectedRating(5);
+      setRevNotice('Shukriya! Aapki rating aur review live save ho gaya hai.');
+      await loadPublicSiteData();
+    } catch (error) {
+      setRevError('Review save karne mein samasya aayi, kripya dobara try karein.');
+      handleFirestoreError(error, OperationType.CREATE, `reviews/${reviewId}`);
+    } finally {
+      setRevSubmitting(false);
+    }
   };
 
   const handleWhatsAppSubmit = (e: React.FormEvent) => {
@@ -314,9 +445,9 @@ export default function App() {
     }
 
     const text = encodeURIComponent(
-      `Namaste ${BUSINESS.name},\nMera Naam: ${cleanCust}\nDukaan / Area: ${cleanShop}\nService: ${serviceType}`
+      `Namaste ${config.bizName},\nMera Naam: ${cleanCust}\nDukaan / Area: ${cleanShop}\nService: ${serviceType}`
     );
-    setWaInquiryLink(`https://wa.me/${BUSINESS.phoneDigits}?text=${text}`);
+    setWaInquiryLink(`https://wa.me/${phoneDigits}?text=${text}`);
   };
 
   const roundedStars = Math.round(Number(avgRating));
@@ -331,8 +462,8 @@ export default function App() {
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-sky-600 bg-[#093357] text-xs font-bold text-white">
               {!logoError ? (
                 <img
-                  src={BUSINESS.logoSrc}
-                  alt="Rafik Sound Box Services Logo"
+                  src={logoSrc}
+                  alt={`${config.bizName} Logo`}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoError(true)}
                   className="h-full w-full object-cover"
@@ -342,7 +473,7 @@ export default function App() {
               )}
             </div>
             <span className="font-display text-base font-extrabold tracking-tight text-[#093357] sm:text-lg">
-              {BUSINESS.name}
+              {config.bizName}
             </span>
           </a>
 
@@ -377,7 +508,7 @@ export default function App() {
           {/* Zone 3: Primary action */}
           <div className="flex shrink-0 items-center">
             <a
-              href={`tel:+${BUSINESS.phoneDigits}`}
+              href={`tel:+${phoneDigits}`}
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0f4c81] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093357] sm:text-sm"
             >
               <Phone className="h-3.5 w-3.5" />
@@ -393,7 +524,7 @@ export default function App() {
           <div className="mx-auto grid max-w-6xl items-center gap-8 lg:grid-cols-12">
             <div className="lg:col-span-8">
               <p className="mb-3 text-xs font-semibold tracking-wide text-sky-200 sm:text-sm">
-                {BUSINESS.tagline} · 6,000+ Active Merchants
+                {config.tagline} · {config.activeCustomerCount} Active Merchants
               </p>
               <h1
                 className="font-display text-3xl font-extrabold leading-tight tracking-tight text-white sm:text-4xl lg:text-5xl"
@@ -418,11 +549,11 @@ export default function App() {
                   <span>WhatsApp Par Baat Karein</span>
                 </a>
                 <a
-                  href={`tel:+${BUSINESS.phoneDigits}`}
+                  href={`tel:+${phoneDigits}`}
                   className="inline-flex min-h-[48px] flex-1 basis-48 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-white px-6 py-3 text-base font-bold text-[#093357] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-slate-100 sm:flex-none"
                 >
                   <Phone className="h-5 w-5" />
-                  <span className="tabular-nums">Call: {BUSINESS.phoneDisplay}</span>
+                  <span className="tabular-nums">Call: {phoneDisplay}</span>
                 </a>
               </div>
             </div>
@@ -433,8 +564,8 @@ export default function App() {
                 <div className="mx-auto h-36 w-36 overflow-hidden rounded-full border-4 border-white/90 bg-[#093357] shadow-lg">
                   {!logoError ? (
                     <img
-                      src={BUSINESS.logoSrc}
-                      alt="Rafik Sound Box Services Official Emblem"
+                      src={logoSrc}
+                      alt={`${config.bizName} Official Emblem`}
                       referrerPolicy="no-referrer"
                       onError={() => setLogoError(true)}
                       className="h-full w-full object-cover"
@@ -447,7 +578,7 @@ export default function App() {
                   )}
                 </div>
                 <div className="mt-4 font-display text-lg font-bold text-white">
-                  {BUSINESS.name}
+                  {config.bizName}
                 </div>
                 <div className="mt-1 text-xs text-sky-100">
                   Trusted Local Merchant Onboarding Partner
@@ -462,7 +593,7 @@ export default function App() {
           <div className="grid grid-cols-2 gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-4">
             <div className="text-center">
               <div className="font-display text-2xl font-extrabold text-[#0f4c81] tabular-nums">
-                6,000+
+                {config.activeCustomerCount}
               </div>
               <div className="mt-1 text-xs font-medium text-slate-600">Active Merchants</div>
             </div>
@@ -500,7 +631,7 @@ export default function App() {
           </div>
 
           <div className="grid gap-6 md:grid-cols-2">
-            {SERVICE_CARDS.map((card) => (
+            {serviceCards.map((card) => (
               <article
                 key={card.num}
                 className={`group overflow-hidden rounded-2xl border border-slate-200 bg-white transition-shadow duration-200 hover:shadow-md ${
@@ -562,7 +693,7 @@ export default function App() {
               {SUPPORTED_PLATFORMS.map((app) => (
                 <div
                   key={app.name}
-                  className="border-t border-slate-200 pt-3 sm:border-t-0 sm:border-l sm:pl-4 sm:pt-0 first:border-l-0 first:pl-0"
+                  className="border-t border-slate-200 pt-3 first:border-l-0 first:pl-0 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0"
                 >
                   <div className="font-display text-sm font-bold text-[#093357]">{app.name}</div>
                   <div className="mt-0.5 text-xs text-slate-500">{app.detail}</div>
@@ -585,10 +716,7 @@ export default function App() {
 
           <div className="grid gap-5 md:grid-cols-3">
             {SETUP_STEPS.map((step) => (
-              <div
-                key={step.num}
-                className="rounded-2xl border border-slate-200 bg-white p-6"
-              >
+              <div key={step.num} className="rounded-2xl border border-slate-200 bg-white p-6">
                 <div className="font-display text-sm font-extrabold text-[#0f4c81] tabular-nums">
                   Step {step.num}
                 </div>
@@ -611,10 +739,10 @@ export default function App() {
                   Zaroori Documents
                 </h3>
                 <ul className="mt-4 space-y-3">
-                  {REQUIRED_DOCUMENTS.map((doc) => (
-                    <li key={doc} className="flex items-start gap-2.5 text-sm text-slate-700">
+                  {REQUIRED_DOCUMENTS.map((docItem) => (
+                    <li key={docItem} className="flex items-start gap-2.5 text-sm text-slate-700">
                       <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#16a34a]" />
-                      <span>{doc}</span>
+                      <span>{docItem}</span>
                     </li>
                   ))}
                 </ul>
@@ -628,7 +756,7 @@ export default function App() {
                   <span>Local Merchant Support</span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#093357]">
-                  Rafik Sound Box Services Hi Kyun?
+                  {config.bizName} Hi Kyun?
                 </h3>
                 <ul className="mt-4 space-y-3">
                   {WHY_CHOOSE_US.map((benefit) => (
@@ -670,7 +798,7 @@ export default function App() {
                   ))}
                 </div>
                 <div className="mt-0.5 text-xs font-medium text-slate-600 tabular-nums">
-                  {reviews.length} Verified Reviews · 6,000+ Merchants
+                  {reviews.length} Verified Reviews · {config.activeCustomerCount} Merchants
                 </div>
               </div>
             </div>
@@ -705,7 +833,7 @@ export default function App() {
                   <p className="mt-3 text-sm leading-relaxed text-slate-700">{rev.comment}</p>
                 </div>
                 <div className="mt-4 border-t border-slate-100 pt-2.5 text-xs text-slate-400">
-                  {rev.dateLabel}
+                  {rev.dateLabel || 'Verified Merchant'}
                 </div>
               </article>
             ))}
@@ -720,7 +848,7 @@ export default function App() {
               Apni Rating &amp; Review Dein
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Stars select karke submit karein — aapka review turant upar dikhne lagega.
+              Stars select karke submit karein — aapka review live website par sabko dikhega.
             </p>
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -753,6 +881,7 @@ export default function App() {
                 value={revName}
                 onChange={(e) => setRevName(e.target.value)}
                 placeholder="Aapka Naam (e.g. Imran)"
+                maxLength={60}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#0f4c81] focus:ring-2 focus:ring-sky-100"
                 required
               />
@@ -761,6 +890,7 @@ export default function App() {
                 value={revShop}
                 onChange={(e) => setRevShop(e.target.value)}
                 placeholder="Dukaan / Area (e.g. Kirana Store, Alambagh)"
+                maxLength={80}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#0f4c81] focus:ring-2 focus:ring-sky-100"
                 required
               />
@@ -771,6 +901,7 @@ export default function App() {
               value={revComment}
               onChange={(e) => setRevComment(e.target.value)}
               placeholder="Aapka anubhav kaisa raha? (2 line likhein)"
+              maxLength={300}
               className="mt-3 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#0f4c81] focus:ring-2 focus:ring-sky-100"
               required
             />
@@ -789,12 +920,47 @@ export default function App() {
 
             <button
               type="submit"
-              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#0f4c81] px-6 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#093357]"
+              disabled={revSubmitting}
+              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#0f4c81] px-6 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#093357] disabled:opacity-60"
             >
-              Review Submit Karein
+              {revSubmitting ? 'Saving...' : 'Review Submit Karein'}
             </button>
           </form>
         </section>
+
+        {/* Dynamic Customer & Shop Photos Gallery (Shown when uploaded via Admin Panel) */}
+        {galleryPhotos.length > 0 && (
+          <section className="mx-auto max-w-6xl px-4 pt-12 sm:px-6">
+            <div className="mb-6 max-w-2xl">
+              <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#093357] sm:text-3xl">
+                Hamare Customers &amp; Dukaan Ki Photos
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-600 sm:text-base">
+                Local shops aur counters par lagaye gaye soundbox aur QR setups ki asli jhalak
+              </p>
+            </div>
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {galleryPhotos.map((item) => (
+                <article
+                  key={item.slotId}
+                  className="overflow-hidden rounded-2xl border border-slate-200 bg-white"
+                >
+                  <div className="h-52 overflow-hidden bg-slate-100">
+                    <ServiceImage src={item.imageData} alt={item.title} title={item.title} />
+                  </div>
+                  <div className="p-4">
+                    <h3 className="font-display text-base font-bold text-[#093357]">
+                      {item.title}
+                    </h3>
+                    {item.caption && (
+                      <p className="mt-1 text-xs text-slate-600">{item.caption}</p>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Contact, Service Areas, Map Link & WhatsApp Inquiry Form */}
         <section id="contact" className="mx-auto max-w-6xl px-4 pt-12 sm:px-6">
@@ -817,26 +983,26 @@ export default function App() {
                 <dl className="mt-4 space-y-3 text-sm">
                   <div className="flex flex-wrap justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <dt className="font-semibold text-slate-500">Business Name</dt>
-                    <dd className="font-bold text-[#093357]">{BUSINESS.name}</dd>
+                    <dd className="font-bold text-[#093357]">{config.bizName}</dd>
                   </div>
                   <div className="flex flex-wrap justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <dt className="font-semibold text-slate-500">Phone / WhatsApp</dt>
                     <dd className="font-bold text-[#093357] tabular-nums">
-                      <a href={`tel:+${BUSINESS.phoneDigits}`} className="hover:underline">
-                        {BUSINESS.phoneDisplay}
+                      <a href={`tel:+${phoneDigits}`} className="hover:underline">
+                        {phoneDisplay}
                       </a>
                     </dd>
                   </div>
                   <div className="flex flex-wrap justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <dt className="font-semibold text-slate-500">Service Area</dt>
-                    <dd className="font-semibold text-slate-800">{BUSINESS.address}</dd>
+                    <dd className="font-semibold text-slate-800">{config.address}</dd>
                   </div>
                   <div className="flex flex-wrap justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <dt className="flex items-center gap-1.5 font-semibold text-slate-500">
                       <Clock className="h-3.5 w-3.5" />
                       <span>Timing</span>
                     </dt>
-                    <dd className="font-semibold text-slate-800">{BUSINESS.timing}</dd>
+                    <dd className="font-semibold text-slate-800">{config.timing}</dd>
                   </div>
                 </dl>
 
@@ -852,7 +1018,7 @@ export default function App() {
 
               <div className="mt-6">
                 <a
-                  href={BUSINESS.mapUrl}
+                  href={config.mapUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#0f4c81] bg-white px-4 py-2.5 text-sm font-bold text-[#0f4c81] transition-colors hover:bg-sky-50"
@@ -1003,9 +1169,7 @@ export default function App() {
                     />
                   </button>
                   {isOpen && (
-                    <div className="px-5 pb-4 text-sm leading-relaxed text-slate-600">
-                      {item.a}
-                    </div>
+                    <div className="px-5 pb-4 text-sm leading-relaxed text-slate-600">{item.a}</div>
                   )}
                 </div>
               );
@@ -1018,7 +1182,7 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-6 rounded-2xl bg-gradient-to-br from-[#093357] to-[#0f4c81] p-6 text-white sm:p-8">
             <div>
               <div className="font-display text-3xl font-extrabold text-amber-300 tabular-nums sm:text-4xl">
-                6,000+
+                {config.activeCustomerCount}
               </div>
               <div className="mt-1 font-display text-base font-bold text-white sm:text-lg">
                 6000 Customer Active
@@ -1040,19 +1204,18 @@ export default function App() {
         </section>
       </main>
 
-      {/* Footer with Social Links (Instagram, Facebook, Email, YouTube) */}
+      {/* Footer with Social Links + Owner Admin Access */}
       <footer className="mt-12 bg-[#0b253c] px-4 py-10 text-slate-300 sm:px-6">
         <div className="mx-auto max-w-6xl text-center">
-          <div className="font-display text-lg font-extrabold text-white">{BUSINESS.name}</div>
+          <div className="font-display text-lg font-extrabold text-white">{config.bizName}</div>
           <p className="mx-auto mt-1 max-w-lg text-xs text-slate-400 sm:text-sm">
-            Payment Soundbox Installation, Merchant QR Code Onboarding &amp; Local Shop Support ·
-            Lucknow
+            Payment Soundbox Installation, Merchant QR Code Onboarding &amp; Local Shop Support ·{' '}
+            {config.address}
           </p>
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            {/* Instagram Link */}
             <a
-              href={BUSINESS.social.instagram}
+              href={config.instagramUrl || 'https://instagram.com/'}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 sm:text-sm"
@@ -1063,9 +1226,8 @@ export default function App() {
               <span>Instagram</span>
             </a>
 
-            {/* Facebook Link */}
             <a
-              href={BUSINESS.social.facebook}
+              href={config.facebookUrl || 'https://facebook.com/'}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 sm:text-sm"
@@ -1076,18 +1238,16 @@ export default function App() {
               <span>Facebook</span>
             </a>
 
-            {/* Email Link */}
             <a
-              href={BUSINESS.social.email}
+              href={`mailto:${config.emailAddress || 'rafiksoundbox@gmail.com'}`}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 sm:text-sm"
             >
               <Mail className="h-4 w-4" />
               <span>Email</span>
             </a>
 
-            {/* YouTube Link */}
             <a
-              href={BUSINESS.social.youtube}
+              href={config.youtubeUrl || 'https://youtube.com/'}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 sm:text-sm"
@@ -1099,8 +1259,18 @@ export default function App() {
             </a>
           </div>
 
-          <div className="mt-7 border-t border-white/10 pt-5 text-xs text-slate-400">
-            © {new Date().getFullYear()} {BUSINESS.name}. All rights reserved.
+          <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5 text-xs text-slate-400">
+            <span>
+              © {new Date().getFullYear()} {config.bizName}. All rights reserved.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              className="inline-flex items-center gap-1.5 text-slate-400 transition-colors hover:text-white"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Admin Login</span>
+            </button>
           </div>
         </div>
       </footer>
@@ -1108,7 +1278,7 @@ export default function App() {
       {/* Compact Mobile Bottom Action Bar */}
       <div className="fixed inset-x-0 bottom-0 z-40 flex gap-2 border-t border-slate-200 bg-white px-3 py-2 md:hidden">
         <a
-          href={`tel:+${BUSINESS.phoneDigits}`}
+          href={`tel:+${phoneDigits}`}
           className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0f4c81] text-sm font-bold text-white"
         >
           <Phone className="h-4 w-4" />
@@ -1124,6 +1294,19 @@ export default function App() {
           <span>WhatsApp Karein</span>
         </a>
       </div>
+
+      {/* Firebase-Backed Admin Panel */}
+      <AdminPanel
+        isOpen={adminOpen}
+        onClose={() => setAdminOpen(false)}
+        user={user}
+        isAdmin={isAdmin}
+        authChecking={authChecking}
+        config={config}
+        photosMap={photosMap}
+        reviews={reviews}
+        onDataUpdated={loadPublicSiteData}
+      />
     </div>
   );
 }
